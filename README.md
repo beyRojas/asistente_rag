@@ -6,17 +6,17 @@
 
 ## Integrantes
 - Norbey Esteban Rojas Becerra
-- Nombre Apellido 2
-- Nombre Apellido 3
+- Santiago Rivera
+- Sebastián Ramos
 
 ## Documentos usados (`docs/`)
 | # | Documento | Páginas | Fuente |
 |---|-----------|---------|--------|
-| 1 | `Ley-769-de-2002.pdf` — Código Nacional de Tránsito Terrestre | _(completar)_ | _(URL oficial, p. ej. Secretaría del Senado / Función Pública)_ |
-| 2 | `Ley_1383_de_2010.pdf` — Reforma al Código Nacional de Tránsito | _(completar)_ | _(URL)_ |
-| 3 | `Ley_2251_de_2022.pdf` — Velocidad segura en las vías | _(completar)_ | _(URL)_ |
+| 1 | `Ley-769-de-2002.pdf` — Código Nacional de Tránsito Terrestre | 56 | [Secretaría del Senado](http://www.secretariasenado.gov.co/senado/basedoc/ley_0769_2002.html) |
+| 2 | `Ley_1383_de_2010.pdf` — Reforma al Código Nacional de Tránsito | 13 | [Secretaría del Senado](http://www.secretariasenado.gov.co/senado/basedoc/ley_1383_2010.html) |
+| 3 | `Ley_2251_de_2022.pdf` — Velocidad segura en las vías | 8 | Secretaría del Senado / Función Pública |
 
-Son complementarias: la Ley 769 es el Código base, la Ley 1383 modifica varios de sus artículos (multas, licencias, sanciones) y la Ley 2251 regula los límites de velocidad y su control. Por eso hay preguntas que exigen cruzar leyes (p. ej. una norma y su reforma).
+Total: **77 páginas** en 3 documentos complementarios: la Ley 769 es el Código base, la Ley 1383 modifica varios de sus artículos (multas, licencias, sanciones) y la Ley 2251 regula los límites de velocidad y su control. Por eso hay preguntas que exigen cruzar leyes (p. ej. una norma y su reforma).
 
 ## Arquitectura
 
@@ -46,10 +46,10 @@ flowchart LR
 |------|----------|
 | `buscar_en_documentos` | Búsqueda semántica en toda la colección (top-6) con documento y página. |
 | `buscar_en_web` | Tavily (`langchain-tavily`, `TavilySearch`). Devuelve título, URL y contenido. |
-| `listar_documentos` *(propia)* | Inventario de leyes y páginas. |
-| `buscar_en_un_documento` *(propia)* | Búsqueda filtrada por metadato a una sola ley (acepta nombre parcial: `769`, `ley 2251`). | |
-| `leer_pagina` *(propia)* | Texto íntegro de una página para verificar un artículo exacto. |
-| `calcular_multa` *(propia)* | Convierte una multa en SMDLV a pesos colombianos (SMDLV = SMMLV/30) con descuento opcional. El LLM busca primero los SMDLV en la ley y luego llama al cálculo. |
+| `listar_documentos` | Inventario de leyes y páginas. |
+| `buscar_en_un_documento` | Búsqueda filtrada por metadato a una sola ley (acepta nombre parcial: `769`, `ley 2251`). |
+| `leer_pagina` | Texto íntegro de una página para verificar un artículo exacto. |
+| `calcular_multa` | Convierte una multa en SMDLV a pesos colombianos (SMDLV = SMMLV/30) con descuento opcional. El LLM busca primero los SMDLV en la ley y luego llama al cálculo. |
 
 ## Decisiones de diseño
 - **chunk_size = 1500, overlap = 150**: un artículo con literales y parágrafos suele medir 800–1400 caracteres, así que queda completo en un fragmento; el 10 % de solape evita perder frases en los cortes. Se prioriza el separador `ARTÍCULO` para cortar en límites naturales.
@@ -60,34 +60,48 @@ flowchart LR
 
 ## Instalación y ejecución
 ```bash
-git clone <URL_DEL_REPO>
-cd <repo>
+git clone https://github.com/beyRojas/asistente_rag.git
+cd asistente_rag
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                                   # y completar GROQ_API_KEY y TAVILY_API_KEY
-python agente_rag.py                                # primera vez: indexa los PDFs (tarda en CPU)
+python agente_rag.py                                   # primera vez: indexa los PDFs (tarda en CPU)
 ```
 Claves gratuitas: Groq en <https://console.groq.com>, Tavily en <https://app.tavily.com> (1.000 créditos/mes).
-Opcional: `SMMLV_COP` en `.env` (salario mínimo vigente, usado por `calcular_multa`; verifica el valor).
+Opcional: `SMMLV_COP` en `.env` (salario mínimo vigente, usado por `calcular_multa`).
 Opciones: `--reindex` (reconstruir base) y `--verbose` (extractos de resultados). Para salir: `salir`.
 
 ## Ejemplo de uso
-```
-Pregunta> ¿Cuánto es la multa por no portar la licencia de conducción y de qué valor es en pesos?
+```text
+Pregunta> ¿Cuál es la multa en SMDLV y en pesos por conducir sin licencia de conducción?
 
 🔧 Tool: buscar_en_documentos
-   Argumentos: {'consulta': 'multa no portar licencia de conducción SMDLV'}
-   Fuentes devueltas: ['Ley-769-de-2002.pdf, pág. 52', 'Ley_1383_de_2010.pdf, pág. 9']
-...
-Lex: <respuesta>   Fuentes: Ley_1383_de_2010.pdf, págs. 9 y 10 ...
+   Argumentos: {'consulta': 'conducir sin licencia de conducción multa SMDLV'}
+   Fuentes devueltas: ['Ley-769-de-2002.pdf, pág. 45', 'Ley-769-de-2002.pdf, pág. 39', 'Ley_1383_de_2010.pdf, pág. 2', 'Ley_1383_de_2010.pdf, pág. 6', 'Ley_1383_de_2010.pdf, pág. 10']
+
+🔧 Tool: calcular_multa
+   Argumentos: {'descuento_porcentaje': 0, 'valor_en_smdlv': 30}
+   Fuentes devueltas: ['cálculo local (SMMLV = $1,750,905)']
+
+============================================================
+Lex:
+============================================================
+Multa por conducir sin licencia de conducción:
+- Multa en SMDLV: 30 SMDLV
+- Multa en pesos: $ 1 750 905 COP (con SMMLV = $1 750 905)
+
+Fundamento legal:
+- Ley 769 de 2002, Art. 122, numeral D (30 SMDLV).
+- Ley 1383 de 2010, Art. 39, numeral D.1 (mantiene 30 SMDLV).
+
+Fuentes:
+- Ley 769 de 2002, pág. 45.
+- Ley 1383 de 2010, pág. 10.
+- Cálculo de multa (herramienta interna).
 ```
-_(reemplazar por una salida real)_
 
 ## Informe y pruebas
 Ver [`informe/informe.md`](informe/informe.md) y [`informe/bateria_pruebas.md`](informe/bateria_pruebas.md).
-
-## Uso de IA generativa
-Se usó Claude para generar el borrador del código y de la documentación. El grupo revisó, probó y puede explicar cada parte (ingesta, tools, bucle de tool-calling, prompt).
 
 ## Seguridad
 Las claves van solo en `.env` (ignorado por git). Nunca subir `.env` ni la base `chroma_transito/`.

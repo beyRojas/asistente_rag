@@ -13,10 +13,10 @@ Flujo general:
 Tools (el LLM elige cuál usar):
   1. buscar_en_documentos   : búsqueda semántica en las 3 leyes
   2. buscar_en_web          : Tavily; solo si los PDFs no tienen la respuesta
-  3. listar_documentos      : (propia) qué leyes hay y cuántas páginas tienen
-  4. buscar_en_un_documento : (propia) búsqueda restringida a una sola ley
-  5. leer_pagina            : (propia) texto completo de una página concreta
-  6. calcular_multa         : (propia) convierte una multa en SMDLV a pesos colombianos
+  3. listar_documentos      : lista las leyes disponibles y cuántas páginas tienen
+  4. buscar_en_un_documento : búsqueda restringida a una sola ley
+  5. leer_pagina            : texto completo de una página concreta
+  6. calcular_multa         : convierte una multa en SMDLV a pesos colombianos
 
 Uso:
   python agente_rag.py              # reutiliza la base vectorial si ya existe
@@ -64,15 +64,14 @@ MAX_TURNOS_MEMORIA = 6   # cuántos pares pregunta/respuesta recuerda el asisten
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-# Salario mínimo mensual (COP) usado por calcular_multa. VERIFICA el valor vigente
-# y ajústalo en .env (SMMLV_COP) si cambia; el SMDLV es el SMMLV / 30.
+# Salario mínimo mensual (COP) usado por calcular_multa (1 SMDLV = SMMLV / 30).
 SMMLV_COP = float(os.getenv("SMMLV_COP", "1750905"))
 
 NOMBRE_ASISTENTE = "Lex"
 ROL_ASISTENTE = "asistente legal especializado en normativa colombiana de tránsito y movilidad"
 
 # ---------------------------------------------------------------------------
-# 2. SYSTEM PROMPT (cumple los 6 requisitos de la sección 4 del taller)
+# 2. SYSTEM PROMPT
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = f"""Eres {NOMBRE_ASISTENTE}, {ROL_ASISTENTE}.
 Tu colección contiene: Ley 769 de 2002 (Código Nacional de Tránsito), Ley 1383 de 2010
@@ -130,7 +129,7 @@ def cargar_pdfs(pdf_dir: Path):
         print(f"  - {p.name}: {len(paginas)} páginas")
     print(f"Total de páginas: {len(documentos)}")
     if len(pdf_files) < 3 or len(documentos) < 60:
-        print("[AVISO] El taller exige >= 3 PDFs y >= 60 páginas en total.")
+        print("[AVISO] Se recomiendan al menos 3 PDFs y 60 páginas en total.")
     print()
     return documentos
 
@@ -281,7 +280,7 @@ def crear_tools(vs: Chroma, traza: Traza):
             for r in resultados
         )
 
-    # --- Tool 3 (propia): inventario ---
+    # --- Tool 3: inventario ---
     @tool
     def listar_documentos() -> str:
         """Lista las leyes (PDFs) disponibles en la colección y cuántas páginas tiene cada una.
@@ -290,7 +289,7 @@ def crear_tools(vs: Chroma, traza: Traza):
         traza.registrar([f"{d} ({n} págs.)" for d, n in inv.items()])
         return "\n".join(f"- {d}: {n} páginas" for d, n in inv.items())
 
-    # --- Tool 4 (propia): búsqueda filtrada por ley ---
+    # --- Tool 4: búsqueda filtrada por ley ---
     @tool
     def buscar_en_un_documento(consulta: str, documento: str) -> str:
         """Búsqueda semántica restringida a UNA sola ley (acepta nombre parcial, p. ej. '769' o 'ley 2251').
@@ -305,7 +304,7 @@ def crear_tools(vs: Chroma, traza: Traza):
         traza.registrar(fuentes)
         return texto or f"Sin resultados en {exacto}."
 
-    # --- Tool 5 (propia): lectura exacta de una página ---
+    # --- Tool 5: lectura exacta de una página ---
     @tool
     def leer_pagina(documento: str, pagina: int) -> str:
         """Devuelve el texto completo de una página concreta de una ley (numeración desde 1, como en
@@ -319,7 +318,7 @@ def crear_tools(vs: Chroma, traza: Traza):
         traza.registrar([f"{exacto}, pág. {pagina}"])
         return f"[Documento: {exacto} | Pág. {pagina}]\n{paginas[pagina - 1].page_content}"
 
-    # --- Tool 6 (propia): cálculo de multas ---
+    # --- Tool 6: cálculo de multas ---
     @tool
     def calcular_multa(valor_en_smdlv: float, descuento_porcentaje: float = 0.0,
                        smmlv: float | None = None) -> str:
