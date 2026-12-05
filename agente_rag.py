@@ -355,15 +355,17 @@ def responder(pregunta: str, llm_tools, tools_por_nombre: dict, memoria: list, t
         if not ai.tool_calls:             # sin tools pendientes -> es la respuesta final
             break
 
-        clave = (nombre, str(args))
-        if clave in vistas:
-            mensajes.append(ToolMessage(content="Ya hiciste esta búsqueda; responde con lo que tienes.",
-                                tool_call_id=call["id"], name=nombre))
-            continue
-        vistas.add(clave)
         # Ejecutar cada tool que pidió el LLM y devolverle el resultado
         for call in ai.tool_calls:
             nombre, args = call["name"], call["args"]
+            
+            clave = (nombre, str(args))
+            if clave in vistas:
+                mensajes.append(ToolMessage(content="Ya hiciste esta búsqueda; responde con lo que tienes.",
+                                            tool_call_id=call["id"], name=nombre))
+                continue
+            vistas.add(clave)
+            
             print(f"\n🔧 Tool: {nombre}")
             print(f"   Argumentos: {args}")
             try:
