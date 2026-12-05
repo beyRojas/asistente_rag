@@ -186,3 +186,158 @@ def obtener_vector_store(embeddings, reindex: bool) -> Chroma:
     )
     print(f"[OK] Base vectorial creada: {vs._collection.count()} fragmentos\n")
     return vs
+
+
+# ---------------------------------------------------------------------------
+# 4. TRAZABILIDAD
+# ---------------------------------------------------------------------------
+class Traza:
+    """Guarda las fuentes que devuelve cada tool para mostrarlas en consola."""
+
+    def __init__(self, verbose=False):
+        self.verbose = verbose
+        self.fuentes: list[str] = []
+
+    def registrar(self, fuentes: list[str]):
+        self.fuentes = fuentes
+
+    def tomar(self) -> list[str]:
+        """Devuelve las fuentes de la última tool y limpia el registro."""
+        f, self.fuentes = self.fuentes, []
+        return f
+
+
+def _fmt_fragmentos(docs) -> tuple[str, list[str]]:
+    """Convierte fragmentos en texto para el LLM (con su documento y página) + lista de fuentes únicas."""
+    bloques, fuentes = [], []
+    for d in docs:
+        doc, pag = d.metadata.get("documento", "?"), d.metadata.get("pagina", "?")
+        bloques.append(f"[Documento: {doc} | Pág. {pag}]\n{d.page_content}")
+        etiqueta = f"{doc}, pág. {pag}"
+        if etiqueta not in fuentes:
+            fuentes.append(etiqueta)
+    return "\n\n---\n\n".join(bloques), fuentes
+
+
+# ---------------------------------------------------------------------------
+# 5. TOOLS
+#    El docstring de cada tool es lo que lee el LLM para decidir cuál usar.
+# ---------------------------------------------------------------------------
+def crear_tools(vs: Chroma, traza: Traza):
+    tavily = TavilySearch(max_results=4)  # cliente de búsqueda web (usa TAVILY_API_KEY)
+
+    # --- Funciones auxiliares (no son tools) ---
+    def _inventario() -> dict[str, int]:
+        """{documento: nº de páginas}, leído de los metadatos de la base vectorial."""
+        metas = vs._collection.get(include=["metadatas"])["metadatas"]
+        inv: dict[str, int] = {}
+        for m in metas:
+            inv[m["documento"]] = max(inv.get(m["documento"], 0), m["pagina"])
+        return dict(sorted(inv.items()))
+
+    def _resolver(nombre: str):
+        """Acepta nombres parciales ('769', 'ley 2251'). Devuelve (nombre_exacto | None, candidatos)."""
+        n = nombre.lower().strip().replace(" ", "_")
+        nombres = list(_inventario())
+        norm = {d: d.lower().replace("-", "_") for d in nombres}
+        n = n.replace("-", "_")
+        cand = [d for d in nombres if norm[d] in (n, n + ".pdf")] or \
+               [d for d in nombres if n in norm[d]]
+        return (cand[0] if len(cand) == 1 else None), cand
+
+    @lru_cache(maxsize=8)
+    def _paginas_pdf(nombre: str):
+        """Carga un PDF completo una sola vez (caché) para leer_pagina."""
+        return PyPDFLoader(str(PDF_DIR / nombre)).load()
+
+    # --- Tool 1: búsqueda semántica general ---
+    @tool
+    def buscar_en_documentos(consulta: str) -> str:
+        """Búsqueda semántica en TODA la colección (Ley 769 de 2002, Ley 1383 de 2010, Ley 2251 de 2022).
+        Úsala SIEMPRE primero para cualquier pregunta de tránsito y movilidad. Devuelve los fragmentos
+        más relevantes con su documento y número de página. Si la pregunta involucra varios temas o
+        leyes, llámala varias veces con consultas distintas."""
+        docs = vs.similarity_search(consulta, k=TOP_K)
+        texto, fuentes = _fmt_fragmentos(docs)
+        traza.registrar(fuentes)
+        return texto or "Sin resultados en los documentos."
+
+    # --- Tool 2: búsqueda web (último recurso) ---
+    @tool
+    def buscar_en_web(consulta: str) -> str:
+        """Búsqueda en internet (Tavily). Úsala SOLO si buscar_en_documentos no encontró la respuesta
+        (p. ej. normas posteriores a 2022 o valores actuales como el salario mínimo).
+        Devuelve título, URL y contenido; todo es información EXTERNA a los documentos."""
+        try:
+            resp = tavily.invoke({"query": consulta})
+        except Exception as e:  # clave inválida, sin red, créditos agotados...
+            return f"Error al buscar en la web: {e}"
+        resultados = resp.get("results", []) if isinstance(resp, dict) else []
+        if not resultados:
+            return "La búsqueda web no devolvió resultados."
+        traza.registrar([r["url"] for r in resultados])
+        return "\n\n".join(
+            f"[WEB] {r.get('title', '')}\nURL: {r.get('url', '')}\n{r.get('content', '')}"
+            for r in resultados
+        )
+
+    # --- Tool 3 (propia): inventario ---
+    @tool
+    def listar_documentos() -> str:
+        """Lista las leyes (PDFs) disponibles en la colección y cuántas páginas tiene cada una.
+        Útil cuando el usuario pregunta qué documentos hay o para elegir una ley concreta."""
+        inv = _inventario()
+        traza.registrar([f"{d} ({n} págs.)" for d, n in inv.items()])
+        return "\n".join(f"- {d}: {n} páginas" for d, n in inv.items())
+
+    # --- Tool 4 (propia): búsqueda filtrada por ley ---
+    @tool
+    def buscar_en_un_documento(consulta: str, documento: str) -> str:
+        """Búsqueda semántica restringida a UNA sola ley (acepta nombre parcial, p. ej. '769' o 'ley 2251').
+        Úsala cuando el usuario mencione una ley específica o para contrastar una norma con su reforma."""
+        exacto, cand = _resolver(documento)
+        if not exacto:
+            return (f"Documento '{documento}' no encontrado o ambiguo. Coincidencias: {cand or 'ninguna'}. "
+                    f"Disponibles: {list(_inventario())}")
+        # 'filter' usa el metadato 'documento' guardado en la ingesta
+        docs = vs.similarity_search(consulta, k=TOP_K, filter={"documento": exacto})
+        texto, fuentes = _fmt_fragmentos(docs)
+        traza.registrar(fuentes)
+        return texto or f"Sin resultados en {exacto}."
+
+    # --- Tool 5 (propia): lectura exacta de una página ---
+    @tool
+    def leer_pagina(documento: str, pagina: int) -> str:
+        """Devuelve el texto completo de una página concreta de una ley (numeración desde 1, como en
+        el PDF). Útil para verificar un artículo exacto o leer su contexto completo."""
+        exacto, cand = _resolver(documento)
+        if not exacto:
+            return f"Documento '{documento}' no encontrado. Disponibles: {list(_inventario())}"
+        paginas = _paginas_pdf(exacto)
+        if not 1 <= pagina <= len(paginas):
+            return f"{exacto} tiene {len(paginas)} páginas; la página {pagina} no existe."
+        traza.registrar([f"{exacto}, pág. {pagina}"])
+        return f"[Documento: {exacto} | Pág. {pagina}]\n{paginas[pagina - 1].page_content}"
+
+    # --- Tool 6 (propia): cálculo de multas ---
+    @tool
+    def calcular_multa(valor_en_smdlv: float, descuento_porcentaje: float = 0.0,
+                       smmlv: float | None = None) -> str:
+        """Convierte una multa expresada en SMDLV (salarios mínimos diarios legales vigentes) a pesos
+        colombianos. Primero busca en los documentos cuántos SMDLV corresponden a la infracción.
+        - valor_en_smdlv: cantidad de SMDLV de la multa.
+        - descuento_porcentaje: descuento que otorgue la ley (0 a 100), por defecto 0.
+        - smmlv: salario mínimo mensual en pesos; si se omite se usa el configurado (SMMLV_COP)."""
+        if valor_en_smdlv < 0 or not 0 <= descuento_porcentaje <= 100:
+            return "Parámetros inválidos: el valor debe ser >= 0 y el descuento estar entre 0 y 100."
+        base = smmlv or SMMLV_COP
+        smdlv = base / 30                                  # 1 SMDLV = SMMLV / 30
+        bruto = valor_en_smdlv * smdlv
+        neto = bruto * (1 - descuento_porcentaje / 100)
+        traza.registrar([f"cálculo local (SMMLV = ${base:,.0f})"])
+        return (f"SMMLV usado: ${base:,.0f} | SMDLV: ${smdlv:,.0f}\n"
+                f"Multa: {valor_en_smdlv} SMDLV = ${bruto:,.0f}\n"
+                f"Descuento {descuento_porcentaje}% -> total a pagar: ${neto:,.0f} COP")
+
+    return [buscar_en_documentos, buscar_en_web, listar_documentos,
+            buscar_en_un_documento, leer_pagina, calcular_multa]
