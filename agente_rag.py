@@ -40,15 +40,14 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_tavily import TavilySearch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# Carga GROQ_API_KEY y TAVILY_API_KEY desde el archivo .env (nunca se suben a GitHub)
 load_dotenv()
 
 # ---------------------------------------------------------------------------
 # 1. CONFIGURACIÓN
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
-PDF_DIR = BASE_DIR / "docs"                 # aquí van los PDFs de las leyes
-PERSIST_DIR = BASE_DIR / "chroma_transito"  # base vectorial persistente (se crea sola)
+PDF_DIR = BASE_DIR / "docs"                 # PDFs de las leyes
+PERSIST_DIR = BASE_DIR / "chroma_transito"  # base vectorial persistente
 COLLECTION_NAME = "normativa_transito"
 
 # Chunking: un artículo de ley (con numerales y parágrafos) suele medir 800-1400
@@ -57,15 +56,14 @@ COLLECTION_NAME = "normativa_transito"
 CHUNK_SIZE = 1500
 CHUNK_OVERLAP = 150
 
-TOP_K = 6                # fragmentos que devuelve cada búsqueda
+TOP_K = 4                # fragmentos que devuelve cada búsqueda
 MAX_ITERACIONES = 6      # máximo de rondas de tools por pregunta (evita bucles infinitos)
 MAX_TURNOS_MEMORIA = 6   # cuántos pares pregunta/respuesta recuerda el asistente
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-# Salario mínimo mensual (COP) usado por calcular_multa. VERIFICA el valor vigente
-# y ajústalo en .env (SMMLV_COP) si cambia; el SMDLV es el SMMLV / 30.
+# Salario mínimo mensual (COP) usado por calcular_multa. 
 SMMLV_COP = float(os.getenv("SMMLV_COP", "1750905"))
 
 NOMBRE_ASISTENTE = "Lex"
@@ -349,13 +347,20 @@ def crear_tools(vs: Chroma, traza: Traza):
 def responder(pregunta: str, llm_tools, tools_por_nombre: dict, memoria: list, traza: Traza) -> str:
     # Mensajes = prompt del sistema + memoria de turnos previos + pregunta actual
     mensajes = [SystemMessage(SYSTEM_PROMPT)] + memoria + [HumanMessage(pregunta)]
-
+    vistas = set()  # para evitar que el LLM haga la misma búsqueda varias veces
+    
     for _ in range(MAX_ITERACIONES):
         ai = llm_tools.invoke(mensajes)   # el LLM responde o pide ejecutar tools
         mensajes.append(ai)
         if not ai.tool_calls:             # sin tools pendientes -> es la respuesta final
             break
 
+        clave = (nombre, str(args))
+        if clave in vistas:
+            mensajes.append(ToolMessage(content="Ya hiciste esta búsqueda; responde con lo que tienes.",
+                                tool_call_id=call["id"], name=nombre))
+            continue
+        vistas.add(clave)
         # Ejecutar cada tool que pidió el LLM y devolverle el resultado
         for call in ai.tool_calls:
             nombre, args = call["name"], call["args"]
@@ -365,6 +370,7 @@ def responder(pregunta: str, llm_tools, tools_por_nombre: dict, memoria: list, t
                 salida = tools_por_nombre[nombre].invoke(args)
             except Exception as e:
                 salida = f"Error ejecutando {nombre}: {e}"
+                salida = str(salida)[:5000]
             fuentes = traza.tomar()
             print(f"   Fuentes devueltas: {fuentes if fuentes else '(ninguna)'}")
             if traza.verbose:
