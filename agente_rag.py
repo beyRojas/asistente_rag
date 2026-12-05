@@ -382,3 +382,48 @@ def responder(pregunta: str, llm_tools, tools_por_nombre: dict, memoria: list, t
     memoria.extend([HumanMessage(pregunta), AIMessage(respuesta)])
     del memoria[:-2 * MAX_TURNOS_MEMORIA]
     return respuesta
+
+
+# ---------------------------------------------------------------------------
+# 7. PROGRAMA PRINCIPAL: arranque y bucle conversacional
+# ---------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--reindex", action="store_true", help="Reconstruye la base vectorial")
+    ap.add_argument("--verbose", action="store_true", help="Muestra extractos de los resultados")
+    args = ap.parse_args()
+
+    # Validar claves antes de cargar modelos pesados
+    faltan = [k for k in ("GROQ_API_KEY", "TAVILY_API_KEY") if not os.getenv(k)]
+    if faltan:
+        sys.exit(f"[ERROR] Faltan variables en .env: {', '.join(faltan)} (ver .env.example)")
+
+    # Preparar base vectorial, tools y LLM
+    vs = obtener_vector_store(cargar_embeddings(), args.reindex)
+    traza = Traza(args.verbose)
+    tools = crear_tools(vs, traza)
+    tools_por_nombre = {t.name: t for t in tools}
+    llm = ChatGroq(model=GROQ_MODEL, temperature=0.0)  # temperatura 0: respuestas deterministas
+    llm_tools = llm.bind_tools(tools)                  # le enseña al LLM las tools disponibles
+    print(f"[OK] LLM: {GROQ_MODEL} | tools: {', '.join(tools_por_nombre)}")
+
+    # Bucle conversacional
+    print(f"\n{NOMBRE_ASISTENTE} — {ROL_ASISTENTE}")
+    print("Escribe tu pregunta ('salir' para terminar).")
+    memoria: list = []
+    while True:
+        try:
+            pregunta = input("\nPregunta> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not pregunta or pregunta.lower() in {"salir", "exit", "quit"}:
+            break
+        try:
+            responder(pregunta, llm_tools, tools_por_nombre, memoria, traza)
+        except Exception as e:  # p. ej. límite de la API de Groq: no tumba la conversación
+            print(f"[ERROR] {e}")
+    print("\n¡Hasta luego!")
+
+
+if __name__ == "__main__":
+    main()
