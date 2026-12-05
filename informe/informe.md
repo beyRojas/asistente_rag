@@ -20,3 +20,9 @@ Pegar la tabla de `bateria_pruebas.md` y el análisis de 2 casos de error.
 
 ## 6. Conclusiones
 Limitaciones (PDFs escaneados, consultas ambiguas, dependencia del LLM), mejoras (re-ranking, búsqueda híbrida BM25, interfaz web) y aporte de cada integrante.
+
+
+--------------------
+Tiempo de indexación: en CPU, la primera indexación con Qwen3-Embedding-0.6B tardó varios minutos y en algunos equipos mucho más. Por eso se compartió la base ya construida, y reutilizarla evita repetir el proceso.
+
+Límite de tokens de Groq: el plan gratuito permite 8.000 tokens por minuto. Una pregunta que provocó cuatro búsquedas (dos idénticas) superó el límite y devolvió el error 413. Se mitigó reduciendo TOP_K, truncando los resultados y evitando búsquedas repetidas.
