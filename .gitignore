@@ -1,0 +1,15 @@
+# Claves
+.env
+
+# Base vectorial generada
+chroma_transito/
+chroma_*/
+
+# Entornos virtuales y caché
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
