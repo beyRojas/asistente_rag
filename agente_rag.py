@@ -104,3 +104,85 @@ REGLAS (obligatorias):
 9. Responde en español, claro y conciso, citando artículos y numerales cuando aparezcan.
    Aclara que eres un asistente informativo y no reemplazas la asesoría de un abogado.
 """
+
+
+# ---------------------------------------------------------------------------
+# 3. INGESTA: PDFs -> páginas -> chunks -> embeddings -> ChromaDB
+# ---------------------------------------------------------------------------
+def cargar_pdfs(pdf_dir: Path):
+    """Lee todos los PDFs de la carpeta, página por página, con metadatos limpios."""
+    if not pdf_dir.is_dir():
+        sys.exit(f"[ERROR] No existe la carpeta de PDFs: {pdf_dir}")
+    pdf_files = sorted(p for p in pdf_dir.iterdir() if p.suffix.lower() == ".pdf")
+    if not pdf_files:
+        sys.exit(f"[ERROR] No hay archivos .pdf en {pdf_dir}")
+
+    print(f"PDFs encontrados en {pdf_dir} ({len(pdf_files)}):")
+    documentos = []
+    for p in pdf_files:
+        paginas = PyPDFLoader(str(p)).load()  # un Document por página
+        for pg in paginas:
+            # Metadatos explícitos: nombre del documento y página (empezando en 1,
+            # como se ve en el visor del PDF). Viajan con cada chunk hasta la cita final.
+            pg.metadata["documento"] = p.name
+            pg.metadata["pagina"] = pg.metadata.get("page", 0) + 1
+        documentos.extend(paginas)
+        print(f"  - {p.name}: {len(paginas)} páginas")
+    print(f"Total de páginas: {len(documentos)}")
+    if len(pdf_files) < 3 or len(documentos) < 60:
+        print("[AVISO] El taller exige >= 3 PDFs y >= 60 páginas en total.")
+    print()
+    return documentos
+
+
+def dividir_en_chunks(documentos):
+    """Parte las páginas en fragmentos, intentando cortar en límites naturales de la ley."""
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+        # Orden de preferencia para cortar: nuevo artículo > capítulo > párrafo > línea > frase > palabra
+        separators=["\nARTÍCULO", "\nArtículo", "\nCAPÍTULO", "\n\n", "\n", ".", " "],
+        keep_separator="start",  # "ARTÍCULO" queda al inicio del fragmento
+    )
+    chunks = splitter.split_documents(documentos)  # los metadatos se heredan
+    print(f"Páginas: {len(documentos)} -> fragmentos: {len(chunks)} "
+          f"(expansión {len(chunks) / len(documentos):.1f}x)\n")
+    return chunks
+
+
+def cargar_embeddings():
+    """Modelo de embeddings local (CPU). Convierte texto en vectores para la búsqueda semántica."""
+    print(f"Cargando embeddings: {EMBEDDING_MODEL} ...")
+    return HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},  # normalizados -> similitud coseno
+        # Qwen3-Embedding rinde mejor si la PREGUNTA lleva su instrucción "query";
+        # los fragmentos se codifican sin instrucción.
+        query_encode_kwargs={"normalize_embeddings": True, "prompt_name": "query"},
+    )
+
+
+def obtener_vector_store(embeddings, reindex: bool) -> Chroma:
+    """Reutiliza la base persistida si existe; si no (o con --reindex), la construye."""
+    # Caso 1: ya existe una base con datos -> no se reprocesan los PDFs
+    if PERSIST_DIR.exists() and not reindex:
+        vs = Chroma(embedding_function=embeddings, persist_directory=str(PERSIST_DIR),
+                    collection_name=COLLECTION_NAME)
+        total = vs._collection.count()
+        if total > 0:
+            print(f"[OK] Base vectorial cargada: {PERSIST_DIR.name} ({total} fragmentos)\n")
+            return vs
+
+    # Caso 2: hay que (re)construirla desde cero
+    if PERSIST_DIR.exists():
+        shutil.rmtree(PERSIST_DIR)
+
+    chunks = dividir_en_chunks(cargar_pdfs(PDF_DIR))
+    print(f"Indexando {len(chunks)} fragmentos en ChromaDB (puede tardar en CPU)...")
+    vs = Chroma.from_documents(
+        documents=chunks, embedding=embeddings, persist_directory=str(PERSIST_DIR),
+        collection_name=COLLECTION_NAME, collection_metadata={"hnsw:space": "cosine"},
+    )
+    print(f"[OK] Base vectorial creada: {vs._collection.count()} fragmentos\n")
+    return vs
