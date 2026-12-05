@@ -341,3 +341,44 @@ def crear_tools(vs: Chroma, traza: Traza):
 
     return [buscar_en_documentos, buscar_en_web, listar_documentos,
             buscar_en_un_documento, leer_pagina, calcular_multa]
+
+
+# ---------------------------------------------------------------------------
+# 6. AGENTE: el LLM decide qué tool llamar (bucle de tool-calling)
+# ---------------------------------------------------------------------------
+def responder(pregunta: str, llm_tools, tools_por_nombre: dict, memoria: list, traza: Traza) -> str:
+    # Mensajes = prompt del sistema + memoria de turnos previos + pregunta actual
+    mensajes = [SystemMessage(SYSTEM_PROMPT)] + memoria + [HumanMessage(pregunta)]
+
+    for _ in range(MAX_ITERACIONES):
+        ai = llm_tools.invoke(mensajes)   # el LLM responde o pide ejecutar tools
+        mensajes.append(ai)
+        if not ai.tool_calls:             # sin tools pendientes -> es la respuesta final
+            break
+
+        # Ejecutar cada tool que pidió el LLM y devolverle el resultado
+        for call in ai.tool_calls:
+            nombre, args = call["name"], call["args"]
+            print(f"\n🔧 Tool: {nombre}")
+            print(f"   Argumentos: {args}")
+            try:
+                salida = tools_por_nombre[nombre].invoke(args)
+            except Exception as e:
+                salida = f"Error ejecutando {nombre}: {e}"
+            fuentes = traza.tomar()
+            print(f"   Fuentes devueltas: {fuentes if fuentes else '(ninguna)'}")
+            if traza.verbose:
+                print(f"   Extracto: {str(salida)[:300]}...")
+            mensajes.append(ToolMessage(content=str(salida), tool_call_id=call["id"], name=nombre))
+    else:
+        mensajes.append(AIMessage("Alcancé el límite de consultas sin una respuesta concluyente."))
+
+    respuesta = mensajes[-1].content
+    print("\n" + "=" * 60 + f"\n{NOMBRE_ASISTENTE}:\n" + "=" * 60)
+    print(respuesta)
+    print("=" * 60)
+
+    # Memoria compacta: solo pregunta y respuesta final (sin el ruido de las tools)
+    memoria.extend([HumanMessage(pregunta), AIMessage(respuesta)])
+    del memoria[:-2 * MAX_TURNOS_MEMORIA]
+    return respuesta
