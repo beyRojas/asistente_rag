@@ -96,36 +96,38 @@ Adicionalmente, se incorporaron reglas específicas del dominio. Entre ellas se 
 
 ## 5. Batería de pruebas
 
-Se diseñó una batería de pruebas para validar el comportamiento del sistema en diferentes escenarios de uso.
+Se ejecutó una batería de trece pruebas para evaluar el comportamiento del asistente en escenarios representativos del dominio, incluyendo consultas sobre una única norma, cruces entre diferentes leyes, uso de herramientas especializadas, consultas que requieren información externa, preguntas fuera del dominio y situaciones en las que la información solicitada no existe.
 
-Las pruebas incluyeron:
+Los resultados obtenidos se resumen a continuación:
 
-- Consultas sobre una sola ley.
-- Consultas que requieren relacionar varias normas.
-- Uso de herramientas desarrolladas específicamente para el proyecto.
-- Consultas que requieren información externa.
-- Preguntas fuera del dominio de tránsito y movilidad.
-- Casos donde la información solicitada no existe dentro de la colección.
+| Resultado                   | Cantidad |
+| --------------------------- | -------- |
+| Correctas                   | 9        |
+| Parciales                   | 1        |
+| Incorrectas                 | 2        |
+| Total de pruebas ejecutadas | 13       |
 
-Cada respuesta fue verificada manualmente contra los documentos originales para validar la exactitud de la recuperación y de las fuentes citadas.
+Las herramientas propias (`listar_documentos`, `leer_pagina`, `buscar_en_un_documento` y `calcular_multa`) presentaron un comportamiento satisfactorio en todas las pruebas realizadas. Asimismo, las consultas que requerían recuperación documental simple y comparación entre leyes obtuvieron resultados correctos en la mayoría de los casos.
 
-Las pruebas permitieron comprobar que el sistema identifica correctamente cuándo utilizar búsqueda documental, cuándo consultar una herramienta especializada y cuándo es necesario recurrir a información externa.
+Los principales inconvenientes identificados estuvieron relacionados con los límites de tokens impuestos por el plan gratuito de Groq y con respuestas parciales ocasionadas por la recuperación incompleta de artículos extensos.
 
-### Caso de error 1
+### Caso de error 1: límite de tokens de Groq (HTTP 413)
 
-Durante algunas consultas formuladas de manera muy general, el sistema recuperó fragmentos relacionados con el tema solicitado, pero insuficientes para construir una respuesta completamente precisa.
+Durante las pruebas 1 y 11 el asistente no logró completar la respuesta debido a un error HTTP 413 generado por Groq. El problema ocurrió cuando el agente ejecutó varias búsquedas consecutivas y acumuló demasiados fragmentos dentro del contexto enviado al modelo.
 
-La principal causa fue la ambigüedad presente en la consulta original y las limitaciones inherentes a la recuperación semántica.
+La causa principal fue el crecimiento excesivo del historial de mensajes durante el ciclo de tool-calling. Cada búsqueda recuperaba varios fragmentos de texto relativamente extensos y, al combinar múltiples rondas de recuperación, se superó el límite de tokens permitido por el plan gratuito.
 
-Como mejora futura se propone incorporar técnicas de re-ranking y recuperación híbrida para priorizar fragmentos más relevantes.
+Para mitigar este problema se redujo el valor de `TOP_K`, se limitaron los resultados enviados al modelo y se implementó un mecanismo para evitar búsquedas repetidas durante una misma conversación. Como mejora futura se propone utilizar un modelo con mayores límites o incorporar una etapa de resumen del contexto recuperado.
 
-### Caso de error 2
+### Caso de error 2: respuesta parcial sobre vigencia de la licencia
 
-En determinadas consultas que requerían múltiples búsquedas consecutivas, el sistema generó un consumo elevado de tokens debido a la cantidad de información recuperada.
+En la prueba 3 el sistema respondió correctamente que la licencia de conducción para servicio particular posee vigencia indefinida, pero omitió la información relacionada con los periodos de refrendación establecidos por la norma.
 
-Esto ocasionó errores relacionados con límites de procesamiento del servicio utilizado.
+El problema ocurrió porque la recuperación semántica encontró únicamente una parte del artículo modificado y el modelo generó la respuesta utilizando esa información parcial sin consultar el contenido completo de la disposición legal.
 
-La situación se mitigó reduciendo la cantidad de resultados recuperados, limitando el tamaño de los fragmentos enviados al modelo y evitando búsquedas repetidas durante una misma conversación.
+Como mejora futura se propone que, cuando una respuesta dependa de un artículo específico o de una modificación normativa importante, el agente consulte automáticamente la herramienta `leer_pagina` para verificar el contexto completo antes de responder.
+
+En términos generales, los resultados muestran que la arquitectura propuesta recupera correctamente la información jurídica en la mayoría de los escenarios y que las principales limitaciones observadas están relacionadas con restricciones operativas del modelo y no con fallos estructurales de la solución RAG implementada.
 
 ## 6. Conclusiones
 
@@ -137,7 +139,7 @@ Las herramientas especializadas desarrolladas para el proyecto aportaron valor a
 
 Entre las principales limitaciones identificadas se encuentran la calidad de algunos documentos PDF, la formulación ambigua de ciertas consultas y la dependencia de servicios externos para la generación de respuestas y búsquedas web.
 
-Como trabajo futuro se plantea incorporar mecanismos de evaluación automática, recuperación híbrida mediante BM25 y embeddings, técnicas de re-ranking e interfaces gráficas que faciliten la interacción con usuarios finales.
+Como trabajo futuro se plantea incorporar recuperación híbrida mediante BM25 y embeddings, técnicas de re-ranking, verificación automática de artículos completos mediante la herramienta leer_pagina, optimización del consumo de tokens y una interfaz web que facilite la interacción con usuarios finales.
 
 Tiempo de indexación: en CPU, la primera indexación con Qwen3-Embedding-0.6B tardó varios minutos y en algunos equipos mucho más. Por esta razón se decidió reutilizar la base vectorial persistente siempre que fuera posible.
 
