@@ -7,7 +7,7 @@
 ## Integrantes
 - Norbey Esteban Rojas Becerra
 - Sebastian Ramos Vargas
-- Santiago Rivera
+- Santiago Rivera Orjuela
 
 ## Documentos usados (`docs/`)
 | # | Documento | Páginas | Fuente |
