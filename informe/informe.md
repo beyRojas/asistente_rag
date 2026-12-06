@@ -5,7 +5,26 @@
 **Dominio:** normativa colombiana de tránsito y movilidad (Ley 769 de 2002, Ley 1383 de 2010 y Ley 2251 de 2022).
 
 ## 1. Arquitectura
-
+```mermaid
+flowchart LR
+    subgraph Ingesta [Ingesta - una sola vez]
+        A[PDFs en docs/] --> B[Páginas + metadatos<br/>documento, pagina]
+        B --> C[Chunks<br/>1500 / 150]
+        C --> D[Embeddings<br/>Qwen3-Embedding-0.6B]
+        D --> E[(ChromaDB<br/>persistente)]
+    end
+    U[Usuario] --> L{{LLM Groq<br/>gpt-oss-120b + system prompt}}
+    L -- decide tool --> T1[buscar_en_documentos]
+    L -- decide tool --> T2[buscar_en_un_documento]
+    L -- decide tool --> T3[leer_pagina]
+    L -- decide tool --> T4[listar_documentos]
+    L -- solo si no está en PDFs --> T5[buscar_en_web<br/>Tavily]
+    T1 & T2 & T4 --> E
+    T3 --> A
+    L -- multa en SMDLV --> T6[calcular_multa]
+    T1 & T2 & T3 & T4 & T5 & T6 -- resultados --> L
+    L --> R[Respuesta con citas<br/>documento + págs. / URLs]
+```
 Lex es un asistente basado en la arquitectura RAG (Retrieval-Augmented Generation) orientado a la consulta de normativa colombiana de tránsito y movilidad. El objetivo principal es responder preguntas utilizando información recuperada desde documentos oficiales, reduciendo el riesgo de respuestas inventadas por parte del modelo de lenguaje.
 
 El proceso inicia con la carga de los documentos PDF almacenados en la carpeta `docs/`. Cada documento se divide por páginas y posteriormente en fragmentos de texto utilizando una estrategia de chunking de 1500 caracteres con un solapamiento de 150 caracteres. Esta configuración busca conservar artículos completos dentro de un mismo fragmento y minimizar la pérdida de contexto.
