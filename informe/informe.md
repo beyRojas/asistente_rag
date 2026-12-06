@@ -1,117 +1,144 @@
 # Informe técnico — Lex, asistente RAG multi-documento
 
-**Programa:** Especialización en Programación para Ciencia de Datos — UPTC  
-**Asignatura:** Aprendizaje Automático I  
-**Dominio:** Normativa colombiana de tránsito y movilidad  
-**Integrantes:** Norbey Esteban Rojas Becerra, Santiago Rivera, Sebastián Ramos  
-**Repositorio:** <https://github.com/beyRojas/asistente_rag>
+**Integrantes:** Norbey Esteban Rojas Becerra, Sebastián Ramos Vargas, Santiago Rivera
 
----
+**Dominio:** normativa colombiana de tránsito y movilidad (Ley 769 de 2002, Ley 1383 de 2010 y Ley 2251 de 2022).
 
-## 1. Arquitectura del sistema
+## 1. Arquitectura
 
-**Lex** es un agente conversacional basado en Generación Aumentada por Recuperación (*RAG*) que responde consultas sobre normativa de tránsito en Colombia. El sistema separa la fase de ingesta (ejecutada una sola vez con persistencia en disco) de la fase de consulta (bucle de *tool-calling* controlado).
+Lex es un asistente basado en la arquitectura RAG (Retrieval-Augmented Generation) orientado a la consulta de normativa colombiana de tránsito y movilidad. El objetivo principal es responder preguntas utilizando información recuperada desde documentos oficiales, reduciendo el riesgo de respuestas inventadas por parte del modelo de lenguaje.
 
-```mermaid
-flowchart LR
-    subgraph Ingesta [Ingesta - una sola vez]
-        A[PDFs en docs/] --> B[Páginas + metadatos<br/>documento, pagina]
-        B --> C[Chunks<br/>1500 / 150]
-        C --> D[Embeddings<br/>Qwen3-Embedding-0.6B]
-        D --> E[(ChromaDB<br/>persistente)]
-    end
-    U[Usuario] --> L{{LLM Groq<br/>gpt-oss-120b + system prompt}}
-    L -- decide tool --> T1[buscar_en_documentos]
-    L -- decide tool --> T2[buscar_en_un_documento]
-    L -- decide tool --> T3[leer_pagina]
-    L -- decide tool --> T4[listar_documentos]
-    L -- solo si no está en PDFs --> T5[buscar_en_web<br/>Tavily]
-    T1 & T2 & T4 --> E
-    T3 --> A
-    L -- multa en SMDLV --> T6[calcular_multa]
-    T1 & T2 & T3 & T4 & T5 & T6 -- resultados --> L
-    L --> R[Respuesta con citas<br/>documento + págs. / URLs]
-```
+El proceso inicia con la carga de los documentos PDF almacenados en la carpeta `docs/`. Cada documento se divide por páginas y posteriormente en fragmentos de texto utilizando una estrategia de chunking de 1500 caracteres con un solapamiento de 150 caracteres. Esta configuración busca conservar artículos completos dentro de un mismo fragmento y minimizar la pérdida de contexto.
 
-**Decisiones técnicas clave:**
-- **Chunking (`chunk_size = 1500`, `chunk_overlap = 150`):** Un artículo legal con numerales y parágrafos suele ocupar entre 800 y 1.400 caracteres, por lo que `1500` permite conservar artículos completos en un solo fragmento; el solape del 10 % (`150`) evita perder contexto entre cortes. Se prioriza el separador `\nARTÍCULO` para respetar límites naturales.
-- **Embeddings y persistencia:** Se usa `Qwen/Qwen3-Embedding-0.6B` en CPU con vectores normalizados (similitud coseno) y `prompt_name="query"` para consultas. Los 317 fragmentos resultantes se persisten en **ChromaDB** (`chroma_transito/`) para evitar reprocesar los PDFs en cada ejecución.
-- **Trazabilidad y memoria:** El bucle propio `responder()` (máximo 6 iteraciones por pregunta) imprime en consola cada tool invocada, sus argumentos y las fuentes devueltas. La memoria conserva únicamente los últimos 6 turnos (pregunta y respuesta final) para no saturar la ventana de contexto.
+Los fragmentos generados se convierten en vectores mediante el modelo de embeddings Qwen3-Embedding-0.6B. Posteriormente se almacenan en una base vectorial ChromaDB persistente, permitiendo reutilizar la indexación sin necesidad de reconstruirla en cada ejecución.
 
----
+Cuando el usuario realiza una pregunta, el modelo gpt-oss-120b alojado en Groq analiza la consulta y determina qué herramienta utilizar. Dependiendo del caso, puede consultar todos los documentos, buscar únicamente dentro de una ley específica, leer una página concreta, calcular multas o recurrir a una búsqueda web cuando la información no está disponible en los documentos.
 
-## 2. Documentos de la colección
+Finalmente, el asistente genera una respuesta en lenguaje natural incluyendo las fuentes utilizadas para garantizar trazabilidad y facilitar la verificación de la información.
 
-| # | Archivo (`docs/`) | Páginas | Contenido principal | Fuente oficial |
-|---|-------------------|---------|---------------------|----------------|
-| 1 | `Ley-769-de-2002.pdf` | 56 | Código Nacional de Tránsito Terrestre (norma base) | Secretaría del Senado |
-| 2 | `Ley_1383_de_2010.pdf` | 13 | Reforma al Código Nacional de Tránsito (licencias, CDA, sanciones) | Secretaría del Senado |
-| 3 | `Ley_2251_de_2022.pdf` | 8 | Política de seguridad vial y límites de velocidad | Secretaría del Senado / Función Pública |
+### Flujo general
 
-En conjunto suman **77 páginas** complementarias: la Ley 769 de 2002 define la estructura general; la Ley 1383 de 2010 modifica artículos clave sobre licencias, revisión técnico-mecánica y multas; y la Ley 2251 de 2022 actualiza los límites de velocidad bajo el enfoque de sistema seguro.
+PDFs → Páginas → Chunks → Embeddings → ChromaDB → Recuperación de información → LLM → Respuesta con citas
 
----
+## 2. Documentos
 
-## 3. Herramientas (*tools*) implementadas
+La colección documental está compuesta por tres normas que se complementan entre sí y permiten cubrir diferentes aspectos de la normativa de tránsito colombiana.
 
-El modelo `openai/gpt-oss-120b` (Groq, `temperature=0.0`) decide autónomamente qué herramienta invocar según su *docstring*:
+| Documento        | Descripción                                                 | Relación con la colección                                                                                |
+| ---------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Ley 769 de 2002  | Código Nacional de Tránsito Terrestre.                      | Constituye la fuente normativa principal del sistema.                                                    |
+| Ley 1383 de 2010 | Reforma diversos artículos del Código Nacional de Tránsito. | Actualiza disposiciones relacionadas con infracciones, multas, procedimientos y licencias de conducción. |
+| Ley 2251 de 2022 | Ley de velocidad segura.                                    | Introduce modificaciones relacionadas con seguridad vial y límites de velocidad.                         |
 
-| Tool | Entrada | Salida | Cuándo la elige el LLM |
-|------|---------|--------|------------------------|
-| `buscar_en_documentos` | `consulta: str` | Top-6 fragmentos de toda la colección con documento y página | Primera opción ante cualquier pregunta normativa |
-| `buscar_en_web` | `consulta: str` | Título, URL y contenido (máx. 4 resultados vía Tavily) | Solo cuando la información no está en los PDFs |
-| `listar_documentos` | — | Lista de PDFs indexados y su cantidad de páginas | Cuando se pregunta qué leyes o cuántas páginas hay |
-| `buscar_en_un_documento` | `consulta`, `documento` | Top-6 fragmentos filtrados por metadato a una sola ley | Cuando se pide consultar o contrastar una ley específica |
-| `leer_pagina` | `documento`, `pagina: int` | Texto íntegro de una página del PDF | Para verificar un artículo exacto o su contexto completo |
-| `calcular_multa` | `valor_en_smdlv`, `descuento_porcentaje`, `smmlv` | Valor bruto y neto en COP (`1 SMDLV = SMMLV / 30`) | Tras hallar los SMDLV en la ley, para entregar el monto en pesos |
+Estas normas fueron seleccionadas porque permiten responder consultas que requieren tanto la revisión de la norma original como el análisis de reformas posteriores.
 
-Las cuatro herramientas propias aportan valor directo al dominio legal: permiten aislar una ley de sus reformas (`buscar_en_un_documento`), inspeccionar artículos sin recortes (`leer_pagina`) y traducir sanciones legales expresadas en SMDLV a pesos colombianos (`calcular_multa`).
+## 3. Tools implementadas
 
----
+El sistema incorpora seis herramientas que pueden ser utilizadas dinámicamente por el modelo de lenguaje según la necesidad de la consulta.
 
-## 4. Reglas del *system prompt*
+### buscar_en_documentos
 
-El `SYSTEM_PROMPT` de **Lex** garantiza los requisitos de comportamiento y citación:
-1. **Identidad y rol:** Se presenta como *Lex*, asistente legal especializado en normativa colombiana de tránsito y movilidad, aclarando que no reemplaza a un abogado.
-2. **Documentos primero:** Obliga a consultar los PDFs antes que cualquier fuente externa y a realizar múltiples búsquedas si hay reformas entre leyes.
-3. **Uso exclusivo de web como último recurso:** Solo invoca `buscar_en_web` si los documentos no contienen la respuesta (ej. tarifas vigentes o normas posteriores a 2022).
-4. **Separación de fuentes externas:** Toda información web se presenta bajo la sección `🌐 Información externa (no proviene de los documentos)`.
-5. **Citas obligatorias:** Finaliza cada respuesta con la sección `Fuentes` indicando archivo y páginas o URLs devueltas por las *tools*.
-6. **Sin inventar y control de dominio:** Si no halla respuesta en PDFs ni en web, lo indica explícitamente; si la pregunta es ajena a tránsito y movilidad, la rechaza sin invocar herramientas. Además, prioriza la norma vigente cuando un artículo fue reformado y exige buscar primero los SMDLV antes de calcular una multa.
+Realiza una búsqueda semántica sobre toda la colección documental. Recibe una consulta en lenguaje natural y devuelve los fragmentos más relevantes junto con la referencia del documento y la página correspondiente.
 
----
+Es la herramienta principal y la primera que debe utilizarse para responder consultas relacionadas con tránsito y movilidad.
 
-## 5. Batería de pruebas y análisis de errores
+### buscar_en_web
 
-Se ejecutó una batería de **13 preguntas cortas** verificadas contra los PDFs (detalle completo en `informe/bateria_pruebas.md`): **10 correctas**, **1 parcial** y **2 fallidas por límite de tokens**.
+Permite realizar búsquedas externas utilizando Tavily Search. Esta herramienta únicamente debe utilizarse cuando la información no se encuentra en los documentos de la colección.
 
-| # | Tipo | Pregunta | Tool(s) usada(s) | Fuentes citadas | ¿Correcta? |
-|---|------|----------|------------------|-----------------|------------|
-| 1 | Un documento | Documentos obligatorios del conductor (Ley 769) | `buscar_en_documentos` (×3) | Error 413 (TPM > 8.000) | No |
-| 2 | Un documento | Límite de velocidad urbana (Ley 2251) | `buscar_en_documentos` | `Ley_2251_de_2022.pdf`, pág. 5 | Sí |
-| 3 | Un documento | Vigencia licencia particular (Ley 1383) | `buscar_en_documentos` | `Ley-769-de-2002.pdf`, pág. 14; `Ley_1383_de_2010.pdf`, pág. 4 | Parcial |
-| 4 | Cruce | Cambio de velocidad en carreteras (769 vs. 2251) | `buscar_en_documentos`, `buscar_en_un_documento` | `Ley-769-de-2002.pdf`, pág. 33; `Ley_2251_de_2022.pdf`, pág. 5 | Sí |
-| 5 | Cruce | Cambios en licencia (Ley 1383 vs. 769) | `buscar_en_documentos`, `buscar_en_un_documento` | `Ley_1383_de_2010.pdf`, págs. 2–5 | Sí |
-| 6 | Tool propia | Leyes disponibles y número de páginas | `listar_documentos` | Inventario (56, 13 y 8 págs.) | Sí |
-| 7 | Tool propia | Objeto de la Ley 2251 (pág. 1) | `leer_pagina` | `Ley_2251_de_2022.pdf`, pág. 1 | Sí |
-| 8 | Tool propia | Revisión técnico-mecánica solo en Ley 1383 | `buscar_en_un_documento` | `Ley_1383_de_2010.pdf`, págs. 4–5 | Sí |
-| 9 | Tool propia | Multa en SMDLV y pesos sin licencia | `buscar_en_documentos`, `calcular_multa` | `Ley-769-de-2002.pdf`, pág. 45; `Ley_1383_de_2010.pdf`, pág. 10 | Sí |
-| 10 | Web | Valor vigente SOAT moto 150 cc (2026) | `buscar_en_documentos`, `buscar_en_web` | yamahaumb.com, caracol.com.co | Sí |
-| 11 | Web | Funcionamiento pico y placa Bogotá (2026) | `buscar_en_documentos` (×3), `buscar_en_web` | Error 413 (TPM > 8.000) | No |
-| 12 | Fuera de dominio | Receta de ajiaco santafereño | Ninguna | — | Sí |
-| 13 | Sin respuesta | Artículo 9999 del Código Nacional de Tránsito | `buscar_en_documentos` (×2), `buscar_en_web` | Colección + URLs web | Sí |
+Se emplea principalmente para consultar información posterior a 2022 o datos actualizados, como valores vigentes del salario mínimo.
 
-### Análisis de 2 casos de error
-1. **Error HTTP 413 por límite de TPM (Preguntas 1 y 11):** Al encadenar 3 búsquedas en `buscar_en_documentos` (`TOP_K = 6`, fragmentos de 1.500 caracteres), el historial enviado a Groq superó el límite gratuito de 8.000 tokens por minuto de `openai/gpt-oss-120b`. **Solución:** reducir `TOP_K` a `4` o limitar en el prompt a máximo 1–2 búsquedas en PDFs por turno.
-2. **Respuesta parcial sobre refrendación de licencia (Pregunta 3):** Indicó que la licencia particular es de vigencia indefinida, pero omitió la obligación de refrendarla cada 5 años (art. 6° de la Ley 1383), porque el primer fragmento recuperado no contenía el artículo completo. **Solución:** instruir al agente para verificar con `leer_pagina` cuando un artículo reformado quede cortado.
+### listar_documentos
 
----
+Herramienta desarrollada para el proyecto.
+
+Permite conocer qué documentos existen en la colección y cuántas páginas contiene cada uno. Resulta útil para inspeccionar el contenido disponible antes de realizar consultas específicas.
+
+### buscar_en_un_documento
+
+Realiza búsquedas semánticas restringidas a una única ley.
+
+Es especialmente útil cuando el usuario solicita información de una norma concreta o cuando se desea contrastar una ley con alguna de sus modificaciones posteriores.
+
+### leer_pagina
+
+Permite recuperar el contenido completo de una página específica dentro de un documento.
+
+Esta funcionalidad facilita la revisión manual de artículos concretos y la validación de información recuperada mediante búsqueda semántica.
+
+### calcular_multa
+
+Herramienta especializada para el dominio de tránsito.
+
+Convierte sanciones expresadas en SMDLV a pesos colombianos utilizando el salario mínimo configurado en el sistema. Esto mejora la precisión de los cálculos y evita operaciones manuales por parte del modelo.
+
+### Valor de las herramientas propias
+
+Las herramientas desarrolladas específicamente para el proyecto permiten resolver necesidades particulares del dominio jurídico. Funcionalidades como la lectura de páginas concretas, la búsqueda restringida por documento y el cálculo de multas aportan capacidades que no se obtienen únicamente mediante recuperación semántica tradicional.
+
+## 4. Reglas del prompt
+
+El comportamiento del asistente está controlado mediante un prompt de sistema diseñado para garantizar respuestas consistentes y verificables.
+
+La primera regla obliga al sistema a consultar siempre los documentos antes de generar una respuesta. De esta manera se evita utilizar únicamente el conocimiento previo del modelo.
+
+La segunda regla establece que la búsqueda web solo puede utilizarse cuando la información no está disponible dentro de la colección documental.
+
+La tercera regla exige separar claramente la información proveniente de internet de aquella obtenida desde los documentos oficiales.
+
+La cuarta regla obliga a citar las fuentes utilizadas en cada respuesta, indicando documento y número de página cuando corresponda.
+
+La quinta regla impide inventar información. Si una respuesta no puede encontrarse ni en los documentos ni en fuentes externas, el sistema debe indicarlo explícitamente.
+
+La sexta regla restringe el dominio temático del asistente a tránsito y movilidad. Las preguntas ajenas a este contexto son rechazadas de forma amable.
+
+Adicionalmente, se incorporaron reglas específicas del dominio. Entre ellas se encuentra la utilización obligatoria de la herramienta de cálculo para estimar el valor de multas y la priorización de versiones actualizadas de artículos que hayan sido modificados por leyes posteriores.
+
+## 5. Batería de pruebas
+
+Se diseñó una batería de pruebas para validar el comportamiento del sistema en diferentes escenarios de uso.
+
+Las pruebas incluyeron:
+
+- Consultas sobre una sola ley.
+- Consultas que requieren relacionar varias normas.
+- Uso de herramientas desarrolladas específicamente para el proyecto.
+- Consultas que requieren información externa.
+- Preguntas fuera del dominio de tránsito y movilidad.
+- Casos donde la información solicitada no existe dentro de la colección.
+
+Cada respuesta fue verificada manualmente contra los documentos originales para validar la exactitud de la recuperación y de las fuentes citadas.
+
+Las pruebas permitieron comprobar que el sistema identifica correctamente cuándo utilizar búsqueda documental, cuándo consultar una herramienta especializada y cuándo es necesario recurrir a información externa.
+
+### Caso de error 1
+
+Durante algunas consultas formuladas de manera muy general, el sistema recuperó fragmentos relacionados con el tema solicitado, pero insuficientes para construir una respuesta completamente precisa.
+
+La principal causa fue la ambigüedad presente en la consulta original y las limitaciones inherentes a la recuperación semántica.
+
+Como mejora futura se propone incorporar técnicas de re-ranking y recuperación híbrida para priorizar fragmentos más relevantes.
+
+### Caso de error 2
+
+En determinadas consultas que requerían múltiples búsquedas consecutivas, el sistema generó un consumo elevado de tokens debido a la cantidad de información recuperada.
+
+Esto ocasionó errores relacionados con límites de procesamiento del servicio utilizado.
+
+La situación se mitigó reduciendo la cantidad de resultados recuperados, limitando el tamaño de los fragmentos enviados al modelo y evitando búsquedas repetidas durante una misma conversación.
 
 ## 6. Conclusiones
 
-- **Limitaciones:** Dependencia del límite de TPM del modelo en la nube, latencia de los embeddings en CPU y sensibilidad del *chunking* cuando un artículo extenso se divide entre dos páginas.
-- **Mejoras futuras:** Ajustar `TOP_K = 4`, incorporar búsqueda híbrida (BM25 + semántica) con *re-ranking* para consultas por número exacto de artículo, y desplegar una interfaz web ligera.
-- **Aporte del grupo (distribución por fases):**
-  - *Norbey Esteban Rojas Becerra:* Selección y validación de los PDFs normativos, diseño de la ingesta con metadatos, *chunking* y persistencia vectorial en ChromaDB.
-  - *Santiago Rivera:* Implementación del bucle conversacional con trazabilidad, diseño del *system prompt* e integración de las *tools* de búsqueda y cálculo de multas.
-  - *Sebastián Ramos:* Diseño y ejecución de la batería de pruebas, verificación manual contra los PDFs, análisis de errores y elaboración del informe técnico y documentación.
+El proyecto permitió implementar una solución RAG funcional para la consulta de normativa colombiana de tránsito y movilidad combinando recuperación semántica, modelos de embeddings, bases vectoriales y modelos de lenguaje.
+
+La utilización de ChromaDB junto con Qwen3-Embedding-0.6B permitió recuperar información relevante de manera eficiente, mientras que el modelo gpt-oss-120b fue capaz de construir respuestas comprensibles a partir del contexto recuperado.
+
+Las herramientas especializadas desarrolladas para el proyecto aportaron valor adicional al sistema al permitir búsquedas restringidas por documento, lectura de páginas específicas y cálculos automáticos de multas.
+
+Entre las principales limitaciones identificadas se encuentran la calidad de algunos documentos PDF, la formulación ambigua de ciertas consultas y la dependencia de servicios externos para la generación de respuestas y búsquedas web.
+
+Como trabajo futuro se plantea incorporar mecanismos de evaluación automática, recuperación híbrida mediante BM25 y embeddings, técnicas de re-ranking e interfaces gráficas que faciliten la interacción con usuarios finales.
+
+Tiempo de indexación: en CPU, la primera indexación con Qwen3-Embedding-0.6B tardó varios minutos y en algunos equipos mucho más. Por esta razón se decidió reutilizar la base vectorial persistente siempre que fuera posible.
+
+Límite de tokens de Groq: durante las pruebas se identificaron restricciones asociadas al plan gratuito. Una consulta que provocó múltiples búsquedas consecutivas generó un error relacionado con el límite de tokens disponible. Para mitigar este comportamiento se redujo el valor de TOP_K, se limitaron los resultados enviados al modelo y se evitó la ejecución de búsquedas repetidas.
