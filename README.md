@@ -6,8 +6,8 @@
 
 ## Integrantes
 - Norbey Esteban Rojas Becerra
-- Nombre Apellido 2
-- Nombre Apellido 3
+- Sebastian Ramos Vargas
+- Santiago Rivera
 
 ## Documentos usados (`docs/`)
 | # | Documento | Páginas | Fuente |
